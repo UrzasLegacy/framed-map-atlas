@@ -36,7 +36,7 @@ function stage(packageDir, mapsDir, output, player) {
     fs.writeFileSync(path.join(tmp,"commands.txt"),result.commands.join("\n")+"\n");
     fs.renameSync(tmp,output);
   } finally { if(fs.existsSync(tmp)) fs.rmSync(tmp,{recursive:true}); }
-  console.log(additions.length+" new DATs; "+result.commands.length+" shulker commands. Output: "+output);
+  console.log(additions.length+" new DATs; "+result.commands.length+" give commands. Output: "+output);
 }
 if(require.main===module) {
   try {

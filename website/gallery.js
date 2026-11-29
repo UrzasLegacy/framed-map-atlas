@@ -157,7 +157,7 @@
     const mode=$("commandMode").value;
     try {result=Packing.pack(items,player||(mode==="chat"?"@s":"PlayerName"),undefined,mode);}
     catch(e){$("feedback").textContent=e.message;}
-    $("totals").textContent=number(items.length)+" selections"+(result?" · "+number(result.placements)+" maps · "+number(result.bundles)+" bundles · "+number(result.commands.length)+" boxes":"");
+    $("totals").textContent=number(items.length)+" selections"+(result?" · "+number(result.placements)+" maps · "+number(result.bundles)+" bundles · "+number(result.commands.length)+" command"+(result.commands.length===1?"":"s"):"");
     $("portable").disabled=!items.length||downloading;
     const available=Boolean(result?.commands.length && (player || mode==="chat"));
     $("boxLabel").hidden=$("commandText").hidden=!available;

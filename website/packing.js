@@ -2,15 +2,25 @@
 /* Shared by the gallery and the offline importer. */
 const Packing = (() => {
   const encoder = new TextEncoder();
-  const bytes = value => encoder.encode(value).length;
+  const bytes = text => encoder.encode(text).length;
 
-  function mapStack(id, count) {
-    return "{id:filled_map" + (count > 1 ? ",count:" + count : "") + ",components:{map_id:" + id + "}}";
+  // Item arguments use "=" between components and values; nested item stacks use ":".
+  function stack(id, name, component, value, count = 1) {
+    const label = name ? JSON.stringify(name) : "";
+    const direct = id + "[" + (label ? "custom_name=" + label + "," : "") +
+      component + "=" + value + "]" + (count > 1 ? " " + count : "");
+    const nested = "{id:" + id + (count > 1 ? ",count:" + count : "") + ",components:{" +
+      (label ? "custom_name:" + label + "," : "") + component + ":" + value + "}}";
+    return {id, direct, nested};
   }
 
-  function bundleSlot(slot, title, contents) {
-    const name = title ? "custom_name:" + JSON.stringify(title) + "," : "";
-    return "{slot:" + slot + ",item:{id:bundle,components:{" + name + "bundle_contents:[" + contents + "]}}}";
+  function packedItem(runs, label) {
+    if (runs.length === 1) {
+      const {id, name, count} = runs[0];
+      return stack("filled_map", label || name, "map_id", id, count);
+    }
+    const contents = runs.map(r => stack("filled_map", r.name, "map_id", r.id, r.count).nested);
+    return stack("bundle", label, "bundle_contents", "[" + contents.join(",") + "]");
   }
 
   function pack(selections, player, remap, mode = "console") {
@@ -19,67 +29,86 @@ const Packing = (() => {
       throw Error("Enter an online Java player name (1–16 letters, digits or underscores).");
     }
     const limit = chat ? 256 : 2000;
-    const prefix = (chat ? "/" : "") + "minecraft:give " + player + " shulker_box[container=[";
-    const suffix = "]]";
+    const give = (chat ? "/" : "") + "minecraft:give " + player + " ";
+    const available = limit - bytes(give);
+    const boxPrefix = "shulker_box[container=[";
+    const boxOverhead = bytes(boxPrefix + "]]");
     const commands = [];
-    let slots = [], placements = 0, bundles = 0;
-    function finishBox() {
-      commands.push(prefix + slots.join(",") + suffix);
+    let pending = [], slots = [], boxSize = boxOverhead, bundles = 0, placements = 0;
+    function flush() {
+      if (pending.length === 1) commands.push(give + pending[0].direct);
+      if (pending.length > 1) commands.push(give + boxPrefix + slots.join(",") + "]]");
+      pending = [];
       slots = [];
+      boxSize = boxOverhead;
     }
-    for (const item of selections) {
-      const title = item.title || item.tiles.find(tile => tile.name)?.name || "";
-      const ids = item.tiles.map(tile => {
-        const id = remap ? remap[tile.id] : tile.id;
-        if (!Number.isInteger(id) || id < 0 || id > 2147483647) throw Error("Invalid destination map ID");
-        return id;
-      });
-      let offset = 0, part = 1;
-      while (offset < ids.length) {
-        const partLabel = part > 1 ? " #" + part : "";
-        let label = title + partLabel;
-        const oneMap = mapStack(ids[offset], 1);
-        // Keep a very long title from making even a single map impossible to give.
-        if (bytes(prefix + bundleSlot(0, label, oneMap) + suffix) > limit) {
+    function addItem(item) {
+      const slot = index => "{slot:" + index + ",item:" + item.nested + "}";
+      let entry = slot(pending.length);
+      if (pending.length && (pending.length === 27 || boxSize + 1 + bytes(entry) > available)) {
+        flush();
+        entry = slot(0);
+      }
+      boxSize += bytes(entry) + (pending.length ? 1 : 0);
+      pending.push(item);
+      slots.push(entry);
+      if (item.id === "bundle") bundles++;
+    }
+    function emitGroup(tiles, title) {
+      let start = 0, part = 1;
+      while (start < tiles.length) {
+        const partLabel = title && part > 1 ? " #" + part : "";
+        const label = title + partLabel;
+        const runs = [];
+        let item, end = start;
+        while (end < tiles.length && end - start < 64) {
+          const tile = tiles[end];
+          const last = runs[runs.length - 1];
+          if (last && last.id === tile.id && last.name === tile.name) last.count++;
+          else runs.push({...tile, count: 1});
+          const candidate = packedItem(runs, label);
+          if (bytes(candidate.direct) > available) break;
+          item = candidate;
+          end++;
+        }
+        if (!item) {
+          // Only shorten the display name when even one loose map cannot fit.
+          const tile = tiles[start], name = title || tile.name;
           let shortened = "";
-          for (const character of title) {
-            if (bytes(prefix + bundleSlot(0, shortened + character + "…" + partLabel, oneMap) + suffix) > limit) break;
-            shortened += character;
+          for (const char of name) {
+            const candidate = stack("filled_map", shortened + char + "…" + partLabel, "map_id", tile.id);
+            if (bytes(candidate.direct) > available) break;
+            shortened += char;
           }
-          label = shortened + "…" + partLabel;
+          item = stack("filled_map", shortened + "…" + partLabel, "map_id", tile.id);
+          end++;
         }
-        const available = limit - bytes(prefix + bundleSlot(0, label, "") + suffix);
-        const stacks = [];
-        let size = 0, count = 0;
-        while (count < 64 && offset + count < ids.length) {
-          const id = ids[offset + count];
-          let copies = 1;
-          while (count + copies < 64 && ids[offset + count + copies] === id) copies++;
-          let stack = mapStack(id, copies);
-          if (size + stack.length > available && copies > 1) {
-            copies = 1;
-            stack = mapStack(id, copies);
-          }
-          if (size + stack.length > available) break;
-          stacks.push(stack);
-          size += stack.length + 1; // Comma before the next stack. Map stacks contain ASCII only.
-          count += copies;
-        }
-        if (!count) throw Error("A map exceeds the command length budget.");
-        const contents = stacks.join(",");
-        let slot = bundleSlot(slots.length, label, contents);
-        if (slots.length && (slots.length === 27 || bytes(prefix + [...slots, slot].join(",") + suffix) > limit)) {
-          finishBox();
-          slot = bundleSlot(0, label, contents);
-        }
-        slots.push(slot);
-        offset += count;
-        placements += count;
+        addItem(item);
+        placements += end - start;
+        start = end;
         part++;
-        bundles++;
       }
     }
-    if (slots.length) finishBox();
+
+    let singles = [];
+    for (const selection of selections) {
+      if (!selection.tiles.length) continue;
+      const title = selection.title || selection.tiles.find(t => t.name)?.name || "";
+      const tiles = selection.tiles.map(tile => {
+        const id = remap ? remap[tile.id] : tile.id;
+        if (!Number.isInteger(id) || id < 0 || id > 2147483647) throw Error("Invalid destination map ID");
+        return {id, name: ""};
+      });
+      if (tiles.length === 1) {
+        singles.push({id: tiles[0].id, name: title});
+      } else {
+        emitGroup(singles, "");
+        singles = [];
+        emitGroup(tiles, title);
+      }
+    }
+    emitGroup(singles, "");
+    flush();
     return {commands, bundles, placements};
   }
   return {pack};

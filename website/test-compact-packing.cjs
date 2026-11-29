@@ -2,53 +2,89 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {pack} = require("./packing.js");
 
-function checkBoxes(selections, mode, player) {
+function readItem(command, prefix) {
+  assert.ok(command.startsWith(prefix));
+  const [, id, fields, count] = /^(\w+)\[(.*)\](?: (\d+))?$/.exec(command.slice(prefix.length));
+  const json = fields.replace(/"(?:[^"\\]|\\.)*"|[a-zA-Z_][a-zA-Z_0-9]*|=/g, token => {
+    if (token.startsWith('"')) return token;
+    return token === "=" ? ":" : JSON.stringify(token);
+  });
+  return {id, components:JSON.parse("{" + json + "}"), count:Number(count || 1)};
+}
+
+function check(selections, mode = "console", player = "SixteenCharName1") {
   const result = pack(selections, player, undefined, mode);
-  const ids = [];
-  for (const command of result.commands) {
-    const prefix = (mode === "chat" ? "/" : "") + "minecraft:give " + player + " shulker_box[container=";
-    assert.ok(command.startsWith(prefix) && command.endsWith("]"));
-    assert.ok(Buffer.byteLength(command) <= (mode === "chat" ? 256 : 2000));
-    // This generator only uses JSON strings, bare identifiers, numbers, lists and compounds.
-    const slots = JSON.parse(command.slice(prefix.length, -1).replace(
-      /"(?:[^"\\]|\\.)*"|[a-zA-Z_][a-zA-Z_0-9]*/g, token => token.startsWith('"') ? token : JSON.stringify(token)
-    ));
-    assert.ok(slots.length > 0 && slots.length <= 27);
-    for (const [index, {slot, item}] of slots.entries()) {
-      assert.equal(slot, index);
-      assert.equal(item.id, "bundle");
-      let count = 0;
-      for (const map of item.components.bundle_contents) {
+  const ids = [], roots = [];
+  let bundles = 0;
+  function visit(item) {
+    const fields = item.components;
+    if (item.id === "filled_map") {
+      const count = item.count ?? 1;
+      assert.ok(count >= 1 && count <= 64);
+      ids.push(...Array(count).fill(fields.map_id));
+    } else if (item.id === "bundle") {
+      bundles++;
+      const start = ids.length;
+      for (const map of fields.bundle_contents) {
         assert.equal(map.id, "filled_map");
-        assert.deepEqual(Object.keys(map.components), ["map_id"]);
-        const copies = map.count ?? 1;
-        count += copies;
-        ids.push(...Array(copies).fill(map.components.map_id));
+        visit(map);
       }
-      assert.ok(count > 0 && count <= 64);
+      assert.ok(ids.length - start <= 64 && ids.length > start);
+    } else {
+      assert.equal(item.id, "shulker_box");
+      assert.ok(fields.container.length >= 2 && fields.container.length <= 27);
+      fields.container.forEach((entry, i) => {
+        assert.equal(entry.slot, i);
+        visit(entry.item);
+      });
     }
+  }
+  for (const cmd of result.commands) {
+    assert.ok(Buffer.byteLength(cmd) <= (mode === "chat" ? 256 : 2000));
+    const root = readItem(cmd, (mode === "chat" ? "/" : "") + "minecraft:give " + player + " ");
+    roots.push(root);
+    visit(root);
   }
   assert.deepEqual(ids, selections.flatMap(s => s.tiles.map(t => t.id)));
   assert.equal(result.placements, ids.length);
-  return result;
+  assert.equal(result.bundles, bundles);
+  return roots;
 }
 
-test("console and chat preserve placements across byte, slot and bundle boundaries", () => {
-  const selections = [
-    {title: 'Wide "wall" 🌊'.repeat(18), tiles: Array.from({length:150}, (_, i) => ({id:100100+i}))},
-    {title: "Black", tiles: Array.from({length:129}, () => ({id:100000}))},
-    ...Array.from({length:32}, (_, i) => ({title:"", tiles:[{id:100000+i}]}))
-  ];
-  for (const mode of ["chat", "console"]) checkBoxes(selections, mode, "SixteenCharName1");
+const art = (title, ids) => ({title, tiles:ids.map(id => ({id}))});
+const repeated = id => Array(32).fill(id);
+
+test("gives a loose named map, a stack or a full direct bundle", () => {
+  const [map] = check([art('A "wave"', [100042])], "chat", "@s");
+  assert.equal(map.id, "filled_map");
+  assert.equal(map.components.custom_name, 'A "wave"');
+  const [stack] = check([art("Wall", Array(64).fill(100042))]);
+  assert.equal(stack.count, 64);
+  const [bundle] = check([art("Sky", [...repeated(100042), ...repeated(100043)])]);
+  assert.equal(bundle.id, "bundle");
+  assert.equal(bundle.components.custom_name, "Sky");
 });
 
-test("bundle keeps the artwork name and combines adjacent identical maps only", () => {
-  const title = 'A "wave"';
-  const result = checkBoxes([{title, tiles:[{id:100042}, {id:100042}, {id:100043}, {id:100042}]}], "console", "Ali");
-  assert.equal(result.bundles, 1);
-  assert.ok(result.commands[0].includes("custom_name:" + JSON.stringify(title)));
-  assert.ok(result.commands[0].includes("count:2"));
-  checkBoxes([{title:"Fern", tiles:[{id:100042}]}], "chat", "@s");
-  assert.throws(() => pack([], "@s"), /player name/);
-  assert.match(pack([{tiles:[{id:1}]}], "Ali", {1:100042}).commands[0], /map_id:100042/);
+test("neighboring singles keep distinct names inside a shared bundle", () => {
+  const names = ["A=B","B","C"];
+  const [bundle] = check(names.map(name => art(name, [100001])));
+  assert.equal(bundle.id, "bundle");
+  assert.deepEqual(bundle.components.bundle_contents.map(m => m.components.custom_name), names);
 });
+
+test("packs distinct artwork bundles together; direct tail and oversized selections fit", () => {
+  const works = Array.from({length:28}, (_, i) => art("Art " + i,[100001,100002]));
+  const [box] = check(works);
+  assert.equal(box.id, "shulker_box");
+  assert.deepEqual(box.components.container.map(s => s.item.components.custom_name),
+    works.slice(0,box.components.container.length).map(s => s.title));
+  const many = [
+    art('Large "🌊"'.repeat(40), Array.from({length:150}, (_, i) => 100100+i)),
+    art("Black", Array(129).fill(100000)), ...works
+  ];
+  for (const mode of ["chat","console"]) check(many, mode);
+  assert.deepEqual(check([]), []);
+  assert.throws(() => pack([], "@s"), /player name/);
+  assert.match(pack([art("Fern",[1])], "Ali", {1:100042}).commands[0], /map_id=100042/);
+});
+

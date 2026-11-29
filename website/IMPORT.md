@@ -4,7 +4,7 @@
 
 1. Extract the ZIP. Save and close the world or stop the server.
 2. Copy the numbered files from `dats/` into the world's shared `data/minecraft/maps/` directory, keeping their filenames. Skip files already installed. If a filename is already taken by a different DAT, stop before overwriting it. The optional checker below can compare the files for you.
-3. Start the world. Enter the recipient's username on the gallery and run the selected box commands in the server console.
+3. Start the world. Enter the recipient's username on the gallery and run the exported give commands in the server console.
 
 Leave `last_id.dat` as it is. A world whose last issued map ID is 500 will issue 501 next, even after installing #100000. Vanilla can reuse the imported ID and overwrite its art if the normal map counter eventually reaches it.
 

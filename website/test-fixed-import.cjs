@@ -22,7 +22,7 @@ test("stages fixed IDs, skips installed copies and leaves the counter alone", t 
   const run = folder => stage(root, maps, path.join(root,folder), "Player");
   run("first"); // The world need not have a counter file yet.
   assert.deepEqual(fs.readdirSync(path.join(root,"first/maps")), [name]);
-  assert.match(fs.readFileSync(path.join(root,"first/commands.txt"),"utf8"), /map_id:100000\b/);
+  assert.match(fs.readFileSync(path.join(root,"first/commands.txt"),"utf8"), /filled_map\[custom_name="Fern",map_id=100000\]/);
   fs.writeFileSync(path.join(maps,"last_id.dat"), "counter fixture");
   fs.copyFileSync(path.join(dats,name), path.join(maps,name));
   run("second");
