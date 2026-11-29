@@ -1,61 +1,87 @@
 "use strict";
-/* Shared by the gallery and the offline importer. Java 26.3 console syntax. */
+/* Shared by the gallery and the offline importer. */
 const Packing = (() => {
-  const quote = value => JSON.stringify(String(value));
-  const text = value => "{text:" + quote(value) + ",italic:false}";
-  function mapItem(t, layout, remap) {
-    const id = remap ? remap[t.id] : t.id;
-    if (!Number.isInteger(id) || id < 0 || id > 2147483647) throw Error("Invalid destination map ID");
-    const components = ["map_id:" + id];
-    if (t.name) components.push("custom_name:" + text(t.name));
-    if (layout) {
-      let label = "R" + t.row + " C" + t.col;
-      if (t.turn) label += " · " + (t.turn*90) + "° clockwise";
-      components.push("lore:[" + text(label) + "]");
-    }
-    return '{id:"filled_map",components:{' + components.join(",") + "}}";
+  const encoder = new TextEncoder();
+  const bytes = value => encoder.encode(value).length;
+
+  function mapStack(id, count) {
+    return "{id:filled_map" + (count > 1 ? ",count:" + count : "") + ",components:{map_id:" + id + "}}";
   }
-  function pack(selections, player, remap) {
-    if (!/^[A-Za-z0-9_]{1,16}$/.test(player)) throw Error("Enter an online Java player name (1–16 letters, digits or underscores).");
-    const bundles = [];
+
+  function bundleSlot(slot, title, contents) {
+    const name = title ? "custom_name:" + JSON.stringify(title) + "," : "";
+    return "{slot:" + slot + ",item:{id:bundle,components:{" + name + "bundle_contents:[" + contents + "]}}}";
+  }
+
+  function pack(selections, player, remap, mode = "console") {
+    const chat = mode === "chat";
+    if (!(chat && player === "@s") && !/^[A-Za-z0-9_]{1,16}$/.test(player)) {
+      throw Error("Enter an online Java player name (1–16 letters, digits or underscores).");
+    }
+    const limit = chat ? 256 : 2000;
+    const prefix = (chat ? "/" : "") + "minecraft:give " + player + " shulker_box[container=[";
+    const suffix = "]]";
+    const commands = [];
+    let slots = [], placements = 0, bundles = 0;
+    function finishBox() {
+      commands.push(prefix + slots.join(",") + suffix);
+      slots = [];
+    }
     for (const item of selections) {
-      const count = Math.ceil(item.tiles.length / 64);
-      for (let part=0; part<count; part++) {
-        const tiles = item.tiles.slice(part*64,(part+1)*64);
-        const label = item.title || tiles.find(t=>t.name)?.name || ("Map #" + tiles[0].id);
-        const name = label + (count>1 ? " (" + (part+1) + "/" + count + ")" : "");
-        const contents = "[" + tiles.map(t=>mapItem(t,item.kind==="art",remap)).join(",") + "]";
-        const stack = '{id:"bundle",components:{custom_name:' + text(name) + ",bundle_contents:" + contents + "}}";
-        bundles.push({name, stack, count:tiles.length});
+      const title = item.title || item.tiles.find(tile => tile.name)?.name || "";
+      const ids = item.tiles.map(tile => {
+        const id = remap ? remap[tile.id] : tile.id;
+        if (!Number.isInteger(id) || id < 0 || id > 2147483647) throw Error("Invalid destination map ID");
+        return id;
+      });
+      let offset = 0, part = 1;
+      while (offset < ids.length) {
+        const partLabel = part > 1 ? " #" + part : "";
+        let label = title + partLabel;
+        const oneMap = mapStack(ids[offset], 1);
+        // Keep a very long title from making even a single map impossible to give.
+        if (bytes(prefix + bundleSlot(0, label, oneMap) + suffix) > limit) {
+          let shortened = "";
+          for (const character of title) {
+            if (bytes(prefix + bundleSlot(0, shortened + character + "…" + partLabel, oneMap) + suffix) > limit) break;
+            shortened += character;
+          }
+          label = shortened + "…" + partLabel;
+        }
+        const available = limit - bytes(prefix + bundleSlot(0, label, "") + suffix);
+        const stacks = [];
+        let size = 0, count = 0;
+        while (count < 64 && offset + count < ids.length) {
+          const id = ids[offset + count];
+          let copies = 1;
+          while (count + copies < 64 && ids[offset + count + copies] === id) copies++;
+          let stack = mapStack(id, copies);
+          if (size + stack.length > available && copies > 1) {
+            copies = 1;
+            stack = mapStack(id, copies);
+          }
+          if (size + stack.length > available) break;
+          stacks.push(stack);
+          size += stack.length + 1; // Comma before the next stack. Map stacks contain ASCII only.
+          count += copies;
+        }
+        if (!count) throw Error("A map exceeds the command length budget.");
+        const contents = stacks.join(",");
+        let slot = bundleSlot(slots.length, label, contents);
+        if (slots.length && (slots.length === 27 || bytes(prefix + [...slots, slot].join(",") + suffix) > limit)) {
+          finishBox();
+          slot = bundleSlot(0, label, contents);
+        }
+        slots.push(slot);
+        offset += count;
+        placements += count;
+        part++;
+        bundles++;
       }
     }
-    // Keep bundle boundaries intact. A smaller box also fits console front ends with a 32 KiB line limit.
-    const boxes = [];
-    const bytes = value => new TextEncoder().encode(value).length;
-    let slots = [], length = 0;
-    function prefix() {
-      return "minecraft:give " + player + " minecraft:shulker_box[custom_name=" +
-        text("Wubcraft map art · Box " + (boxes.length+1)) + ",container=[";
-    }
-    function finish() {
-      boxes.push(prefix() + slots.join(",") + "]] 1");
-      slots = []; length = 0;
-    }
-    for (const bundle of bundles) {
-      const slot = n => "{slot:" + n + ",item:" + bundle.stack + "}";
-      let entry = slot(slots.length);
-      if (slots.length && (slots.length===27 || bytes(prefix())+length+bytes(entry)+6 > 30000)) {
-        finish();
-        entry = slot(0);
-      }
-      if (bytes(prefix())+bytes(entry)+4 > 30000) throw Error("A named bundle exceeds the console command budget.");
-      slots.push(entry);
-      length += bytes(entry)+1;
-    }
-    if (slots.length) finish();
-    return {commands:boxes, bundles:bundles.length, placements:bundles.reduce((n,b)=>n+b.count,0)};
+    if (slots.length) finishBox();
+    return {commands, bundles, placements};
   }
   return {pack};
 })();
 if (typeof module !== "undefined") module.exports = Packing;
-

@@ -154,11 +154,12 @@
   function pack() {
     result=null;
     const items=picks(), player=$("player").value.trim();
-    try {result=Packing.pack(items,player||"PlayerName");}
+    const mode=$("commandMode").value;
+    try {result=Packing.pack(items,player||(mode==="chat"?"@s":"PlayerName"),undefined,mode);}
     catch(e){$("feedback").textContent=e.message;}
     $("totals").textContent=number(items.length)+" selections"+(result?" · "+number(result.placements)+" maps · "+number(result.bundles)+" bundles · "+number(result.commands.length)+" boxes":"");
     $("portable").disabled=!items.length||downloading;
-    const available=Boolean(result?.commands.length && player);
+    const available=Boolean(result?.commands.length && (player || mode==="chat"));
     $("boxLabel").hidden=$("commandText").hidden=!available;
     $("commands").disabled=$("copy").disabled=!available;
     $("box").replaceChildren(...(available?result.commands.map((_,i)=>new Option((i+1)+" of "+result.commands.length,String(i))):[]));
@@ -175,6 +176,11 @@
   }
   $("openCart").onclick=cart;$("box").onchange=command;
   $("player").oninput=()=>{$("feedback").textContent="";pack();};
+  $("commandMode").onchange=()=>{
+    $("player").placeholder=$("commandMode").value==="chat"?"Yourself (@s)":"PlayerName";
+    $("feedback").textContent="";
+    pack();
+  };
   $("copy").onclick=async()=>{try{await navigator.clipboard.writeText($("commandText").value);$("feedback").textContent="Copied to clipboard.";}
     catch{$("commandText").focus();$("commandText").select();$("feedback").textContent="Command selected. Press Ctrl+C or Command+C.";}};
   $("commands").onclick=()=>Downloads.save(new Blob([result.commands.join("\n")+"\n"],{type:"text/plain;charset=utf-8"}),"wubcraft-commands.txt");
