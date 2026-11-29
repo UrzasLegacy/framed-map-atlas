@@ -26,7 +26,17 @@
     }
     return singles.get(sig);
   }
-  for(const card of cards) for(const t of card.tiles) single(t);
+  function placementKey(art, tile) {
+    return art.key + "/" + tile.row + "/" + tile.col;
+  }
+  for (const art of cards) {
+    if (art.kind !== "art") continue;
+    for (const tile of art.tiles) {
+      const key = placementKey(art, tile);
+      byKey.set(key, {...single(tile), key, artworkKey:art.key, tiles:[tile],
+        title:art.title + " · " + Packing.positionName(tile)});
+    }
+  }
   const storageKey="wubcraft-gallery/"+catalog.version;
   const selected=new Set();
   try {for(const k of JSON.parse(localStorage.getItem(storageKey)||"[]")) if(byKey.has(k)) selected.add(k);} catch {}
@@ -140,7 +150,7 @@
       list.append(node("small","Old Wubby IDs include all archived copies with the same pixels."));
       for(const t of c.tiles) {
         const row=node("div",null,"entry"), info=node("div");
-        info.append(check(single(t),"R"+t.row+" C"+t.col+" · "+(t.name||"Unnamed tile")),
+        info.append(check(byKey.get(placementKey(c,t)),Packing.positionName(t)+" · "+(t.name||"Unnamed tile")),
                     node("br"),node("small","Destination ID · #"+t.id),node("br"),oldIdCaption(t.id));
         row.append(thumb(t.id+".png"),info);
         items.append(row);

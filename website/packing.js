@@ -4,6 +4,13 @@ const Packing = (() => {
   const encoder = new TextEncoder();
   const bytes = text => encoder.encode(text).length;
 
+  function positionName({row, col}) {
+    if (!Number.isSafeInteger(row) || row < 1 || !Number.isSafeInteger(col) || col < 1) {
+      throw Error("Artwork tile has an invalid row or column.");
+    }
+    return (row - 1) + "-" + (col - 1);
+  }
+
   // Item arguments use "=" between components and values; nested item stacks use ":".
   function stack(id, name, component, value, count = 1) {
     const label = name ? JSON.stringify(name) : "";
@@ -17,7 +24,7 @@ const Packing = (() => {
   function packedItem(runs, label) {
     if (runs.length === 1) {
       const {id, name, count} = runs[0];
-      return stack("filled_map", label || name, "map_id", id, count);
+      return stack("filled_map", name || label, "map_id", id, count);
     }
     const contents = runs.map(r => stack("filled_map", r.name, "map_id", r.id, r.count).nested);
     return stack("bundle", label, "bundle_contents", "[" + contents.join(",") + "]");
@@ -97,10 +104,12 @@ const Packing = (() => {
       const tiles = selection.tiles.map(tile => {
         const id = remap ? remap[tile.id] : tile.id;
         if (!Number.isInteger(id) || id < 0 || id > 2147483647) throw Error("Invalid destination map ID");
-        return {id, name: ""};
+        const positioned = selection.kind === "art" || selection.artworkKey ||
+          (selection.tiles.length > 1 && (tile.row !== undefined || tile.col !== undefined));
+        return {id, name: positioned ? positionName(tile) : ""};
       });
       if (tiles.length === 1) {
-        singles.push({id: tiles[0].id, name: title});
+        singles.push({id: tiles[0].id, name: tiles[0].name || title});
       } else {
         emitGroup(singles, "");
         singles = [];
@@ -111,6 +120,6 @@ const Packing = (() => {
     flush();
     return {commands, bundles, placements};
   }
-  return {pack};
+  return {pack, positionName};
 })();
 if (typeof module !== "undefined") module.exports = Packing;

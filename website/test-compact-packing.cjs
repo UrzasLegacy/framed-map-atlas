@@ -72,6 +72,33 @@ test("neighboring singles keep distinct names inside a shared bundle", () => {
   assert.deepEqual(bundle.components.bundle_contents.map(m => m.components.custom_name), names);
 });
 
+test("placement names use saved coordinates across gaps, repeated IDs and split commands", () => {
+  const tiles = [[1,1], [1,3], [2,1], [2,4], [12,10], [13,1], [15,2]].map(
+    ([row,col]) => ({id:100042, row, col, name:"Old tile name"}));
+  const mural = {kind:"art", title:"Fern wall", tiles};
+  for (const mode of ["chat","console"]) {
+    const roots = check([mural], mode);
+    if (mode === "chat") assert.ok(roots.length > 1);
+    const names = [];
+    function visit(item) {
+      const fields = item.components;
+      if (item.id === "shulker_box") return fields.container.forEach(slot => visit(slot.item));
+      if (item.id === "bundle") {
+        assert.match(fields.custom_name, /^Fern wall(?: #\d+)?$/);
+        return fields.bundle_contents.forEach(visit);
+      }
+      assert.equal(item.count ?? 1, 1);
+      names.push(fields.custom_name);
+    }
+    roots.forEach(visit);
+    assert.deepEqual(names, ["0-0","0-2","1-0","1-3","11-9","12-0","14-1"]);
+  }
+  const [loose] = check([{kind:"single", artworkKey:"a-fern", title:"Fern wall · 11-9", tiles:[tiles[4]]}]);
+  assert.equal(loose.components.custom_name, "11-9");
+  const [single] = check([{kind:"single", title:"Fern", tiles:[{id:100042,row:1,col:1}]}]);
+  assert.equal(single.components.custom_name, "Fern");
+});
+
 test("packs distinct artwork bundles together; direct tail and oversized selections fit", () => {
   const works = Array.from({length:28}, (_, i) => art("Art " + i,[100001,100002]));
   const [box] = check(works);
